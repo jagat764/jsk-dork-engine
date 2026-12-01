@@ -113,6 +113,16 @@ export function rankResults(query, results) {
   ranked.sort((a, b) => b.matched - a.matched || a.index - b.index);
   return { results: ranked.map(item => item.result), lowRelevanceCount: ranked.filter(item => item.result.lowRelevance).length };
 }
+// An alternate word order can change meaning. Use only for plain keyword
+// queries, preserve every word, and disclose the alternate query to the user.
+export function alternateKeywordOrder(query) {
+  if (!/^[\p{L}\p{N}\s]+$/u.test(query) || /\b(?:OR|AND|NOT)\b/i.test(query)) return null;
+  const words = query.trim().split(/\s+/);
+  if (words.length < 3 || words.length > 12) return null;
+  const alternate = [words[words.length - 1], ...words.slice(0, -1)].join(' ');
+  return alternate.toLowerCase() === words.join(' ').toLowerCase() ? null : alternate;
+}
+
 export async function metaSearch(query, selected = Object.keys(providers), fetcher = fetch, page = 1) {
   const names = [...new Set(selected)].filter(name => Object.hasOwn(providers, name));
   const responses = await Promise.all(names.map(async key => {
@@ -144,7 +154,30 @@ export async function metaSearch(query, selected = Object.keys(providers), fetch
           const checked = filterSimpleSite(query, results);
           results = checked.results; removed = checked.removed; filteredOut = Math.max(filteredOut, removed);
         }
-        if (results.length) return { key, name: provider.name, status: 'ok', count: results.length, ...(removed ? { message: `${removed} results outside the requested site removed` } : {}), results };
+        if (results.length) {
+          let message = removed ? `${removed} results outside the requested site removed` : '';
+          // Only retry if none of the returned snippets match all significant
+          // terms. Failed or no-better retries must not discard original results.
+          const originalRank = rankResults(query, results);
+          const alternate = alternateKeywordOrder(query);
+          if (alternate && originalRank.lowRelevanceCount === results.length) {
+            try {
+              const retryUrl = `https://www.bing.com/search?q=${encodeURIComponent(alternate)}${page > 1 ? `&first=${1 + (page - 1) * 10}&FORM=PERE` : ''}`;
+              const retryBody = await fetchProvider(retryUrl, provider.hosts, fetcher, AbortSignal.timeout(5000));
+              const retryResults = parseBingHtml(retryBody);
+              const retryRank = rankResults(query, retryResults);
+              if (retryResults.length && retryRank.lowRelevanceCount < retryResults.length) {
+                results = retryResults;
+                message = `No close original matches; retried as: ${alternate}`;
+              } else {
+                message = 'No close matches in titles or snippets; open directly';
+              }
+            } catch {
+              message = 'No close matches in titles or snippets; alternate search unavailable';
+            }
+          }
+          return { key, name: provider.name, status: 'ok', count: results.length, ...(message ? { message } : {}), results };
+        }
         if (filteredOut) { hadResponse = true; continue; }
         if (isChallenge(body)) { blocked = true; continue; }
         hadResponse = true;
