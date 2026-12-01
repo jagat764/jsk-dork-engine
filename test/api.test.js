@@ -9,3 +9,8 @@ test('API validates method and query and prevents caching', async () => {
   const res = response(); await handler(req,res); assert.equal(res.code,code); assert.equal(res.headers['Cache-Control'],'no-store');
  }
 });
+test('rejects malformed pagination parameters', async () => {
+ for (const page of ['0','-1','1.5','abc','1000000000', ['1','2']]) {
+  const res = response(); await handler({method:'GET',query:{q:'test',page}},res); assert.equal(res.code,400);
+ }
+});

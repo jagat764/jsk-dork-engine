@@ -11,6 +11,9 @@ export default async function searchHandler(req, res) {
   if (!query || query.length > 2000) return res.status(400).json({ error: 'Enter a query of 1 to 2000 characters.' });
   const selected = typeof req.query.engines === 'string' ? req.query.engines.split(',') : undefined;
   if (selected && !selected.some(x => ['bing', 'duckduckgo', 'mojeek'].includes(x))) return res.status(400).json({ error: 'Select at least one supported engine.' });
-  try { return res.json(await metaSearch(query, selected)); }
+  const rawPage = req.query.page ?? '1';
+  if (typeof rawPage !== 'string' || !/^[1-9]\d{0,8}$/.test(rawPage)) return res.status(400).json({ error: 'Page must be a positive integer.' });
+  const page = Number(rawPage);
+  try { return res.json(await metaSearch(query, selected, fetch, page)); }
   catch { return res.status(500).json({ error: 'Search could not be completed.' }); }
 }

@@ -17,6 +17,22 @@ export function parseBing(body) {
     return { title: item.find('title').first().text().trim(), url: cleanUrl(item.find('link').first().text().trim()), snippet: item.find('description').first().text().trim(), source: 'Bing' };
   }).get().filter(x => x.title && x.url);
 }
+export function parseBingHtml(body) {
+  const $ = cheerio.load(body);
+  return $('li.b_algo').map((_, el) => {
+    const item = $(el); const link = item.find('h2 a').first();
+    let href = link.attr('href');
+    try {
+      const url = new URL(href, 'https://www.bing.com');
+      if (/(^|\.)bing\.com$/i.test(url.hostname)) {
+        const encoded = url.searchParams.get('u');
+        if (!encoded?.startsWith('a1')) return null;
+        href = Buffer.from(encoded.slice(2), 'base64url').toString('utf8');
+      }
+    } catch { return null; }
+    return { title: link.text().trim(), url: cleanUrl(href), snippet: item.find('.b_caption p, .b_snippet, p').first().text().trim(), source: 'Bing' };
+  }).get().filter(x => x.title && x.url);
+}
 export function parseDuckDuckGo(body) {
   const $ = cheerio.load(body);
   return $('.result').map((_, el) => {
@@ -56,10 +72,19 @@ const providers = {
   mojeek: { name: 'Mojeek', attempts: [{ url: q => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}`, parse: parseMojeek }], hosts: ['www.mojeek.com'] },
 };
 
+class ProviderError extends Error {
+  constructor(kind, status) { super(kind); this.kind = kind; this.status = status; }
+}
+
+function isChallenge(body) {
+  return /(?:captcha|verify you are human|verification required|unusual traffic|automated (?:requests|queries)|anomaly-modal|altcha)/i.test(body);
+}
+
 // Follow only a small number of HTTPS redirects within the provider's allowlist.
 async function fetchProvider(url, hosts, fetcher, signal) {
   for (let redirects = 0; redirects <= 2; redirects++) {
-    const response = await fetcher(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; JSKDorkEngine/1.0)', 'Accept': 'text/html, application/rss+xml, application/xml;q=0.9,*/*;q=0.8' }, signal, redirect: 'manual' });
+    const isBingHtml = new URL(url).hostname === 'www.bing.com' && !new URL(url).searchParams.has('format');
+    const response = await fetcher(url, { headers: { 'User-Agent': isBingHtml ? 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' : 'Mozilla/5.0 (compatible; JSKDorkEngine/1.0)', 'Accept': 'text/html, application/rss+xml, application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' }, signal, redirect: 'manual' });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers?.get('location');
       if (!location || redirects === 2) throw new Error('Redirect unavailable');
@@ -68,7 +93,10 @@ async function fetchProvider(url, hosts, fetcher, signal) {
       url = next.href;
       continue;
     }
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      const kind = [401, 403, 429].includes(response.status) ? 'blocked' : 'http';
+      throw new ProviderError(kind, response.status);
+    }
     return response.text();
   }
 }
@@ -87,19 +115,30 @@ export function rankResults(query, results) {
   ranked.sort((a, b) => b.matched - a.matched || a.index - b.index);
   return { results: ranked.map(item => item.result), lowRelevanceCount: ranked.filter(item => item.result.lowRelevance).length };
 }
-export async function metaSearch(query, selected = Object.keys(providers), fetcher = fetch) {
+export async function metaSearch(query, selected = Object.keys(providers), fetcher = fetch, page = 1) {
   const names = [...new Set(selected)].filter(name => Object.hasOwn(providers, name));
   const responses = await Promise.all(names.map(async key => {
-    const provider = providers[key]; let hadResponse = false;
-    for (const attempt of provider.attempts) {
+    const provider = providers[key];
+    if (page > 1 && key === 'duckduckgo') return { key, name: provider.name, status: 'unsupported', count: 0, message: 'Further in-app pages unavailable; open directly', results: [] };
+    const attempts = page > 1 && key === 'bing' ? [{ url: q => `https://www.bing.com/search?q=${encodeURIComponent(q)}&first=${1 + (page - 1) * 10}&FORM=PERE`, parse: parseBingHtml }] : page > 1 && key === 'mojeek' ? [{ url: q => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}&s=${1 + (page - 1) * 10}`, parse: parseMojeek }] : provider.attempts;
+    let hadResponse = false; let blocked = false; let timedOut = false; let statusCode;
+    for (const attempt of attempts) {
       try {
-        const body = await fetchProvider(attempt.url(query), provider.hosts, fetcher, AbortSignal.timeout(provider.attempts.length > 1 ? 4000 : 8000));
-        hadResponse = true;
-        const results = attempt.parse(body).slice(0, 20);
+        const body = await fetchProvider(attempt.url(query), provider.hosts, fetcher, AbortSignal.timeout(attempts.length > 1 ? 5000 : 8000));
+        const results = attempt.parse(body);
         if (results.length) return { key, name: provider.name, status: 'ok', count: results.length, results };
-      } catch { /* Try the next endpoint if available. */ }
+        if (isChallenge(body)) { blocked = true; continue; }
+        hadResponse = true;
+      } catch (error) {
+        if (error.kind === 'blocked') blocked = true;
+        if (error.name === 'TimeoutError' || error.name === 'AbortError') timedOut = true;
+        if (Number.isInteger(error.status)) statusCode = error.status;
+        /* Try the next endpoint if available. */
+      }
     }
-    return { key, name: provider.name, status: hadResponse ? 'empty' : 'error', count: 0, message: hadResponse ? 'No results or blocked' : 'Unavailable or blocked', results: [] };
+    const status = blocked ? 'blocked' : hadResponse ? 'empty' : timedOut ? 'timeout' : 'error';
+    const messages = { blocked: 'Blocked or verification required', empty: 'No results or unrecognized response', timeout: 'Timed out', error: 'Unavailable' };
+    return { key, name: provider.name, status, count: 0, message: messages[status], ...(statusCode ? { statusCode } : {}), results: [] };
   }));
   const seen = new Map();
   for (const response of responses) for (const result of response.results) {
@@ -109,5 +148,5 @@ export async function metaSearch(query, selected = Object.keys(providers), fetch
       if (!existing.sources.includes(result.source)) existing.sources.push(result.source);
     } else seen.set(canonical, { ...result, sources: [result.source] });
   }
-  return { ...rankResults(query, [...seen.values()]), engines: responses.map(({ results, ...rest }) => rest) };
+  return { page, ...rankResults(query, [...seen.values()]), engines: responses.map(({ results, ...rest }) => rest) };
 }
