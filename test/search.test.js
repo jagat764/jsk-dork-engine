@@ -19,3 +19,13 @@ test('aggregates and deduplicates results and reports errors', async () => {
  const data = await metaSearch('test', undefined, fetcher);
  assert.equal(data.results.length, 1); assert.deepEqual(data.results[0].sources, ['Bing','DuckDuckGo']); assert.equal(data.engines[2].status, 'error');
 });
+
+test('ignores missing URLs and only unwraps DuckDuckGo redirects', () => {
+ const results = parseDuckDuckGo('<div class="result"><a class="result__a">No URL</a></div><div class="result"><a class="result__a" href="https://example.com/?uddg=https%3A%2F%2Fother.com">Actual URL</a></div>');
+ assert.equal(results.length, 1);
+ assert.match(results[0].url, /^https:\/\/example\.com\//);
+});
+test('ignores inherited provider names', async () => {
+ const data = await metaSearch('test', ['__proto__', 'constructor']);
+ assert.deepEqual(data.engines, []);
+});

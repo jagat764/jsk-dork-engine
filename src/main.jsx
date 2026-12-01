@@ -45,9 +45,9 @@ const launchers = [
  {name:'Yandex', color:'#e75f62', url:'https://yandex.com/search/?text='},
  {name:'Google', color:'#78a9f5', url:'https://www.google.com/search?q='},
 ];
-function stored(key, fallback) { try { const value = JSON.parse(localStorage.getItem(key)); return Array.isArray(value) ? value : fallback; } catch { return fallback; } }
+function stored(key, fallback) { try { const value = JSON.parse(localStorage.getItem(key)); return Array.isArray(value) ? value.filter(item => item && typeof item.query === 'string' && typeof item.time === 'number' && Number.isFinite(item.time)) : fallback; } catch { return fallback; } }
 function App() {
- const [base,setBase] = useState(''); const [fields,setFields] = useState({}); const searchInput = useRef(null);
+ const [base,setBase] = useState(''); const [fields,setFields] = useState({}); const searchInput = useRef(null); const searchRequest = useRef(null);
  const [activeFields,setActiveFields] = useState(['site','filetype','intitle','inurl']);
  const [builderOpen,setBuilderOpen] = useState(true); const [view,setView] = useState('search');
  const [history,setHistory] = useState(()=>stored('jsk-history',[])); const [saved,setSaved] = useState(()=>stored('jsk-saved',[]));
@@ -57,13 +57,15 @@ function App() {
  useEffect(()=>{ const onKeyDown = event => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setView('search'); requestAnimationFrame(()=>searchInput.current?.focus()); } }; window.addEventListener('keydown',onKeyDown); return ()=>window.removeEventListener('keydown',onKeyDown); },[]);
  useEffect(()=>{try {localStorage.setItem('jsk-history',JSON.stringify(history));} catch {}},[history]);
  useEffect(()=>{try {localStorage.setItem('jsk-saved',JSON.stringify(saved));} catch {}},[saved]);
- const loadQuery = q => { setBase(q); setFields({}); setView('search'); setResults(null); setError(''); window.scrollTo({top:0,behavior:'smooth'}); };
+ const cancelSearch = () => { searchRequest.current?.abort(); searchRequest.current = null; setLoading(false); };
+ const loadQuery = q => { cancelSearch(); setBase(q); setFields({}); setView('search'); setResults(null); setError(''); window.scrollTo({top:0,behavior:'smooth'}); };
  const addHistory = q => setHistory(old=>[{query:q, time:Date.now()},...old.filter(item=>item.query!==q)].slice(0,50));
  const doSearch = async (q=query) => {
   q=q.trim(); if (!q) {setError('Add a search term or operator to get started.'); return;} if (!engines.length) {setError('Select at least one search source.');return;}
+  cancelSearch(); const controller = new AbortController(); searchRequest.current = controller;
   setView('search');setError('');setLoading(true);setResults(null);setSearchQuery(q);addHistory(q);
-  try { const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&engines=${engines.join(',')}`); const data=await res.json(); if(!res.ok) throw new Error(data.error || 'Search failed'); setResults(data); }
-  catch(e){setError(e.message || 'Could not reach the search server.');} finally{setLoading(false);}
+  try { const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&engines=${engines.join(',')}`, { signal: controller.signal }); const data=await res.json(); if(!res.ok) throw new Error(data.error || 'Search failed'); if (searchRequest.current === controller) setResults(data); }
+  catch(e){if (e.name !== 'AbortError' && searchRequest.current === controller) setError(e.message || 'Could not reach the search server.');} finally{if (searchRequest.current === controller) { searchRequest.current = null; setLoading(false); }}
  };
  const saveQuery = () => { if(!query) {setError('Build a query before saving it.');return;} setSaved(old=>old.some(item=>item.query===query)?old:[{query,time:Date.now()},...old]); };
  const isSaved = saved.some(item=>item.query===query) && !!query;
@@ -89,7 +91,7 @@ function App() {
    <section id="builder" className="builder-panel"><button className="builder-header" onClick={()=>setBuilderOpen(!builderOpen)} aria-expanded={builderOpen}><div className="builder-title"><div className="builder-icon"><SlidersHorizontal size={17}/></div><div><h2>Visual Query Builder <span>OPTIONAL</span></h2><p>Fine-tune your search with operators. No syntax memorization needed.</p></div></div><ChevronDown className={builderOpen?'':'closed'} size={18}/></button>
     {builderOpen&&<div className="builder-content"><div className="operator-heading"><span>ADD AN OPERATOR</span><span>CLICK TO ADD OR REMOVE</span></div><div className="operator-chips">{operators.map(op=><button key={op.key} className={activeFields.includes(op.key)?'selected':''} onClick={()=>{if(activeFields.includes(op.key)){setActiveFields(a=>a.filter(x=>x!==op.key));setFields(f=>({...f,[op.key]:''}));}else setActiveFields(a=>[...a,op.key]);}}><span>{activeFields.includes(op.key)?'−':'+'}</span> {op.label}</button>)}</div>
      {activeFields.length>0&&<div className="field-grid">{operators.filter(op=>activeFields.includes(op.key)).map(op=><div className="field" key={op.key}><label htmlFor={'field-'+op.key}>{op.help}</label><div><span>{op.label}</span><input id={'field-'+op.key} type={op.key==='after'||op.key==='before'?'date':'text'} placeholder={op.placeholder} value={fields[op.key]||''} onChange={e=>setFields({...fields,[op.key]:e.target.value})}/>{fields[op.key]&&<button aria-label={`Clear ${op.label}`} onClick={()=>setFields({...fields,[op.key]:''})}><X size={13}/></button>}</div></div>)}</div>}
-     <div className="preview"><div><span className="preview-label"><i/> LIVE QUERY PREVIEW</span><code className={!query?'placeholder':''}>{query||'Your query will appear here...'}</code></div><div className="preview-actions"><button onClick={copy} title="Copy query" aria-label="Copy query">{copied?<Check size={16}/>:<Copy size={16}/>}</button><button onClick={saveQuery} title={isSaved?'Saved':'Save query'} aria-label="Save query"><Bookmark size={16} fill={isSaved?'currentColor':'none'}/></button><button onClick={()=>{setBase('');setFields({});setResults(null);setError('');}} title="Reset query" aria-label="Reset query"><RotateCcw size={15}/></button></div></div>
+     <div className="preview"><div><span className="preview-label"><i/> LIVE QUERY PREVIEW</span><code className={!query?'placeholder':''}>{query||'Your query will appear here...'}</code></div><div className="preview-actions"><button onClick={copy} title="Copy query" aria-label="Copy query">{copied?<Check size={16}/>:<Copy size={16}/>}</button><button onClick={saveQuery} title={isSaved?'Saved':'Save query'} aria-label="Save query"><Bookmark size={16} fill={isSaved?'currentColor':'none'}/></button><button onClick={()=>{cancelSearch();setBase('');setFields({});setResults(null);setError('');}} title="Reset query" aria-label="Reset query"><RotateCcw size={15}/></button></div></div>
     </div>}
    </section>
    {error&&<div className="error-banner"><Info size={16}/> {error}</div>}

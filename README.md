@@ -18,3 +18,7 @@ Open http://localhost:3000. For production, run `npm run build` followed by `npm
 The server fetches public Bing RSS, DuckDuckGo HTML, and Mojeek HTML search pages concurrently; no API keys are needed. Results are parsed and deduplicated by URL. Public search pages can change markup, rate-limit, block automated requests, or be unavailable depending on network access and location. The UI reports per-engine status and offers direct engine links as a fallback. Search operators and date syntax vary between providers; a provider may ignore or interpret an operator differently. Search queries are sent to the selected providers, and direct links send queries to the chosen engine. The app does not provide a private or anonymous search guarantee.
 
 Use only for lawful research on publicly available information; respect privacy, site terms, and applicable laws.
+
+## Deploying to Vercel
+
+The Vite build is served as static assets, and `api/search.js` is a Node.js serverless function using the same search handler as the local server. Import the repository as a Vite project, use `npm run build` and the `dist` output directory. Deployments from a feature branch do not change the Git production branch; merge changes into `main` for future Git-based production deployments. Provider availability and blocking can differ on Vercel from local networks.
