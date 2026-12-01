@@ -10,7 +10,7 @@ export default async function searchHandler(req, res) {
   const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   if (!query || query.length > 2000) return res.status(400).json({ error: 'Enter a query of 1 to 2000 characters.' });
   const selected = typeof req.query.engines === 'string' ? req.query.engines.split(',') : undefined;
-  if (selected && !selected.some(x => ['bing', 'duckduckgo', 'mojeek'].includes(x))) return res.status(400).json({ error: 'Select at least one supported engine.' });
+  if (selected && !selected.some(x => ['bing', 'duckduckgo', 'mojeek', 'wiby', 'github'].includes(x))) return res.status(400).json({ error: 'Select at least one supported engine.' });
   const rawPage = req.query.page ?? '1';
   if (typeof rawPage !== 'string' || !/^[1-9]\d{0,8}$/.test(rawPage)) return res.status(400).json({ error: 'Page must be a positive integer.' });
   const page = Number(rawPage);
