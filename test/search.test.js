@@ -90,3 +90,35 @@ test('Bing reports blocks and timeouts without inventing results', async () => {
  const blocked=await metaSearch('python',['bing'],async()=>({ok:false,status:403})); assert.equal(blocked.engines[0].status,'blocked');
  const timeout=await metaSearch('python',['bing'],async()=>{throw Object.assign(new Error(),{name:'TimeoutError'});}); assert.equal(timeout.engines[0].status,'timeout');
 });
+
+test('Bing retries a plain keyword query with all words when its first results lack close matches', async () => {
+ const calls=[];
+ const fetcher=async url=>{const q=new URL(url).searchParams.get('q'); calls.push(q);
+  return {ok:true,status:200,text:async()=>q==='Turnstile solver free'
+   ? '<li class="b_algo"><h2><a href="https://band.example/">Turnstile band</a></h2><p>music</p></li>'
+   : '<li class="b_algo"><h2><a href="https://example.com/solver">Free Turnstile solver</a></h2><p>Tool</p></li>'};
+ };
+ const data=await metaSearch('Turnstile solver free',['bing'],fetcher);
+ assert.deepEqual(calls,['Turnstile solver free','free Turnstile solver']);
+ assert.equal(data.results[0].url,'https://example.com/solver');
+ assert.equal(data.results[0].lowRelevance,false);
+ assert.match(data.engines[0].message,/retried as: free Turnstile solver/);
+});
+test('Bing does not retry reordered phrases, operators, or already relevant results', async () => {
+ const {alternateKeywordOrder}=await import('../server/search.js');
+ for(const query of ['"Turnstile solver" free', 'site:example.com turnstile solver', 'turnstile OR solver free', '-turnstile solver free', 'free turnstile-solver', 'test', 'one two']) assert.equal(alternateKeywordOrder(query),null);
+ const calls=[]; const fetcher=async url=>{calls.push(url); return {ok:true,status:200,text:async()=>'<li class="b_algo"><h2><a href="https://example.com">Free Turnstile solver</a></h2></li>'};};
+ const data=await metaSearch('Turnstile solver free',['bing'],fetcher); assert.equal(calls.length,1); assert.equal(data.engines[0].message,undefined);
+});
+test('failed or unrelated alternate does not replace the original Bing response', async () => {
+ for (const mode of ['failed','irrelevant']) {
+  let calls=0; const fetcher=async()=>{calls++; if(calls>1 && mode==='failed') return {ok:false,status:403}; return {ok:true,status:200,text:async()=>'<li class="b_algo"><h2><a href="https://band.example">Turnstile band</a></h2></li>'};};
+  const data=await metaSearch('Turnstile solver free',['bing'],fetcher);
+  assert.equal(calls,2); assert.equal(data.results[0].url,'https://band.example/'); assert.equal(data.results[0].lowRelevance,true); assert.match(data.engines[0].message,/No close/);
+ }
+});
+test('keyword retry retains requested page offset', async () => {
+ const calls=[]; const fetcher=async url=>{const u=new URL(url); calls.push(u); return {ok:true,status:200,text:async()=>calls.length===1?'<li class="b_algo"><h2><a href="https://band.example">Turnstile band</a></h2></li>':'<li class="b_algo"><h2><a href="https://example.com">Free Turnstile solver</a></h2></li>'};};
+ const data=await metaSearch('Turnstile solver free',['bing'],fetcher,2);
+ assert.deepEqual(calls.map(x=>x.searchParams.get('first')),['11','11']); assert.match(data.engines[0].message,/retried as/);
+});
