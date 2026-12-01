@@ -15,7 +15,7 @@ test('parses Mojeek results', () => {
  assert.equal(results[0].title, 'Page');
 });
 test('aggregates and deduplicates results and reports errors', async () => {
- const fetcher = async url => { if(url.includes('bing.com')) return {ok:true,text:async()=>'<rss><item><title>Example</title><link>https://example.com/</link></item></rss>'}; if(url.includes('duckduckgo')) return {ok:true,text:async()=>'<div class="result"><a class="result__a" href="https://example.com/">Example</a></div>'}; throw new Error('offline'); };
+ const fetcher = async url => { if(url.includes('bing.com')) return {ok:true,text:async()=>'<li class="b_algo"><h2><a href="https://example.com/">Example</a></h2></li>'}; if(url.includes('duckduckgo')) return {ok:true,text:async()=>'<div class="result"><a class="result__a" href="https://example.com/">Example</a></div>'}; throw new Error('offline'); };
  const data = await metaSearch('test', undefined, fetcher);
  assert.equal(data.results.length, 1); assert.deepEqual(data.results[0].sources, ['Bing','DuckDuckGo']); assert.equal(data.engines[2].status, 'error');
 });
@@ -54,7 +54,7 @@ test('allows only provider-host redirects', async () => {
  const calls = [];
  const fetcher = async url => { calls.push(url); return { status:302, headers:new Headers({location:'https://evil.example/'}) }; };
  const data = await metaSearch('test', ['bing'], fetcher);
- assert.equal(calls.length,1); assert.equal(data.engines[0].status,'error');
+ assert.equal(calls.length,2); assert.equal(data.engines[0].status,'error');
 });
 test('follows a safe provider redirect without losing the query', async () => {
  const calls=[];
@@ -145,4 +145,25 @@ test('ordinary results missing any significant query term are flagged', async ()
  assert.equal(ranked.results[0].url,'https://example.org');
  assert.equal(ranked.results[0].lowRelevance,false);
  assert.equal(ranked.results[1].lowRelevance,true);
+});
+
+test('Bing retries HTML while preserving query and page offset', async () => {
+ const calls=[];
+ const fetcher=async url=>{calls.push(new URL(url)); return calls.length === 1 ? {ok:false,status:503} : {ok:true,status:200,text:async()=>'<li class="b_algo"><h2><a href="https://example.com/">Example</a></h2></li>'};};
+ const result=await metaSearch('python examples',['bing'],fetcher,2);
+ assert.equal(result.engines[0].status,'ok'); assert.equal(result.results.length,1); assert.equal(calls.length,2);
+ assert.deepEqual(calls.map(x=>x.searchParams.get('q')),['python examples','python examples']);
+ assert.deepEqual(calls.map(x=>x.searchParams.get('first')),['11','11']);
+});
+test('Bing filters ignored simple site restriction but not complex queries', async () => {
+ const html='<li class="b_algo"><h2><a href="https://evilgithub.com/">Wrong</a></h2></li><li class="b_algo"><h2><a href="https://docs.github.com/">Right</a></h2></li>';
+ const fetcher=async()=>({ok:true,status:200,text:async()=>html});
+ const res=await metaSearch('site:github.com python',['bing'],fetcher);
+ assert.equal(res.results.length,1); assert.equal(res.results[0].url,'https://docs.github.com/'); assert.match(res.engines[0].message,/outside/);
+ const empty=await metaSearch('site:example.com python',['bing'],fetcher);
+ assert.equal(empty.results.length,0); assert.equal(empty.engines[0].status,'empty'); assert.match(empty.engines[0].message,/outside/);
+ const {filterSimpleSite}=await import('../server/search.js');
+ for(const query of ['(site:github.com OR site:example.com) python', '-site:example.com site:github.com python','site:*.github.com python', '"site:github.com" python']) {
+   assert.equal(filterSimpleSite(query,[{url:'https://example.com'}]).removed,0);
+ }
 });
