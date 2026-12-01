@@ -62,3 +62,42 @@ test('follows a safe provider redirect without losing the query', async () => {
  const data=await metaSearch('hello',['duckduckgo'],fetcher);
  assert.equal(calls.length,2); assert.equal(data.results[0].title,'Result');
 });
+
+test('reports provider verification and HTTP blocks distinctly', async () => {
+ const fetcher = async url => url.includes('duckduckgo')
+   ? {ok:true,status:200,text:async()=>'<html><title>Verification required</title><div>CAPTCHA challenge</div></html>'}
+   : {ok:false,status:429};
+ const data = await metaSearch('python list', ['duckduckgo','mojeek'], fetcher);
+ assert.equal(data.engines[0].status, 'blocked'); assert.equal(data.engines[1].status, 'blocked'); assert.equal(data.engines[1].statusCode, 429);
+});
+test('successful fallback overrides an earlier block', async () => {
+ const fetcher = async url => url.includes('lite.') ? {ok:false,status:403} : {ok:true,status:200,text:async()=>'<div class="result"><a class="result__a" href="https://example.com">Example</a></div>'};
+ const data = await metaSearch('example', ['duckduckgo'], fetcher);
+ assert.equal(data.engines[0].status,'ok'); assert.equal(data.results.length,1);
+});
+test('reports timeouts separately from an unrecognized response', async () => {
+ const timed = await metaSearch('test', ['mojeek'], async () => { throw Object.assign(new Error(), {name:'TimeoutError'}); });
+ assert.equal(timed.engines[0].status,'timeout');
+ const empty = await metaSearch('test', ['mojeek'], async () => ({ok:true,status:200,text:async()=>'<html>No matches</html>'}));
+ assert.equal(empty.engines[0].status,'empty');
+});
+test('legitimate results mentioning CAPTCHA are not mistaken for a challenge', async () => {
+ const fetcher = async () => ({ok:true,status:200,text:async()=>'<table><tr><td><a class="result-link" href="https://example.com">CAPTCHA guide</a></td></tr></table>'});
+ const data = await metaSearch('captcha', ['duckduckgo'], fetcher);
+ assert.equal(data.engines[0].status,'ok');
+});
+
+test('parses paginated Bing HTML and unwraps encoded links', async () => {
+ const { parseBingHtml } = await import('../server/search.js');
+ const encoded = 'a1'+Buffer.from('https://example.com/page').toString('base64url');
+ const html = `<ol><li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=${encoded}">A result</a></h2><div class="b_caption"><p>Some text</p></div></li><li class="b_algo"><h2><a href="https://example.org/">Direct link</a></h2></li><li class="b_algo"><h2><a href="javascript:alert(1)">Bad</a></h2></li></ol>`;
+ const results=parseBingHtml(html); assert.equal(results.length,2); assert.equal(results[0].url,'https://example.com/page'); assert.equal(results[0].snippet,'Some text');
+});
+test('later pages use provider offsets without changing query or refetching DuckDuckGo', async () => {
+ const calls = [];
+ const fetcher=async url=>{ calls.push(url); return {ok:true,status:200,text:async()=>url.includes('bing.com') ? '<li class="b_algo"><h2><a href="https://example.com">Result</a></h2></li>' : '<ul class="results-standard"><li><a class="title" href="https://example.org">Mojeek</a></li></ul>'}; };
+ const data=await metaSearch('site:example.com hello',['bing','duckduckgo','mojeek'],fetcher,3);
+ assert.equal(calls.length,2); const bing = new URL(calls[0]); const mojeek=new URL(calls[1]);
+ assert.equal(bing.searchParams.get('first'),'21'); assert.equal(bing.searchParams.get('q'),'site:example.com hello'); assert.equal(mojeek.searchParams.get('s'),'21');
+ assert.equal(data.page,3); assert.equal(data.results.length,2); assert.equal(data.engines[1].status,'unsupported');
+});
