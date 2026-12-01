@@ -33,6 +33,22 @@ export function parseBingHtml(body) {
     return { title: link.text().trim(), url: cleanUrl(href), snippet: item.find('.b_caption p, .b_snippet, p').first().text().trim(), source: 'Bing' };
   }).get().filter(x => x.title && x.url);
 }
+// Only enforce a simple positive site: restriction. Complex Boolean expressions,
+// quoted operators, wildcards and paths cannot safely be treated as AND filters.
+export function filterSimpleSite(query, results) {
+  if (/["()]/.test(query) || /\b(?:OR|NOT)\b/i.test(query)) return { results, removed: 0 };
+  const tokens = query.trim().split(/\s+/);
+  const sites = tokens.filter(token => /^site:/i.test(token));
+  if (sites.length !== 1 || tokens.some(token => /^[-+]site:/i.test(token))) return { results, removed: 0 };
+  const match = /^site:([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)$/i.exec(sites[0]);
+  if (!match || !match[1].includes('.') || match[1].includes('..')) return { results, removed: 0 };
+  const site = match[1].toLowerCase();
+  const filtered = results.filter(result => {
+    const host = new URL(result.url).hostname.toLowerCase().replace(/\.$/, '');
+    return host === site || host.endsWith(`.${site}`);
+  });
+  return { results: filtered, removed: results.length - filtered.length };
+}
 export function parseDuckDuckGo(body) {
   const $ = cheerio.load(body);
   return $('.result').map((_, el) => {
@@ -92,7 +108,7 @@ export function parseGithub(body) {
   return { results };
 }
 const providers = {
-  bing: { name: 'Bing', attempts: [{ url: q => `https://www.bing.com/search?format=rss&q=${encodeURIComponent(q)}`, parse: parseBing }], hosts: ['www.bing.com'] },
+  bing: { name: 'Bing', attempts: [], hosts: ['www.bing.com'] },
   duckduckgo: { name: 'DuckDuckGo', attempts: [
     { url: q => `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`, parse: parseDuckDuckGoLite },
     { url: q => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, parse: parseDuckDuckGo },
@@ -165,13 +181,22 @@ export async function metaSearch(query, selected = Object.keys(providers), fetch
     // Wiby's query language differs from web dork syntax; do not silently drop operators.
     if (key === 'wiby' && (/[\":()]/.test(query) || /(?:^|\s)[+-]/.test(query) || /\b(?:OR|AND|NOT)\b/.test(query))) return { key, name: provider.name, status: 'unsupported', count: 0, message: 'Advanced operators not supported', results: [] };
     if (page > 1 && key === 'duckduckgo') return { key, name: provider.name, status: 'unsupported', count: 0, message: 'Further in-app pages unavailable; open directly', results: [] };
-    const attempts = page > 1 && key === 'bing' ? [{ url: q => `https://www.bing.com/search?q=${encodeURIComponent(q)}&first=${1 + (page - 1) * 10}&FORM=PERE`, parse: parseBingHtml }] : page > 1 && key === 'wiby' ? [{ url: q => `https://wiby.me/?q=${encodeURIComponent(q)}&p=${page}`, parse: parseWiby }] : page > 1 && key === 'mojeek' ? [{ url: q => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}&s=${1 + (page - 1) * 10}`, parse: parseMojeek }] : provider.attempts;
-    let hadResponse = false; let blocked = false; let timedOut = false; let statusCode;
+    const attempts = key === 'bing' ? [
+      { url: q => `https://www.bing.com/search?q=${encodeURIComponent(q)}${page > 1 ? `&first=${1 + (page - 1) * 10}&FORM=PERE` : ''}`, parse: parseBingHtml },
+      { url: q => `https://www.bing.com/search?q=${encodeURIComponent(q)}${page > 1 ? `&first=${1 + (page - 1) * 10}` : ''}&setlang=en`, parse: parseBingHtml },
+    ] : page > 1 && key === 'wiby' ? [{ url: q => `https://wiby.me/?q=${encodeURIComponent(q)}&p=${page}`, parse: parseWiby }] : page > 1 && key === 'mojeek' ? [{ url: q => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}&s=${1 + (page - 1) * 10}`, parse: parseMojeek }] : provider.attempts;
+    let hadResponse = false; let blocked = false; let timedOut = false; let filteredOut = 0; let statusCode;
     for (const attempt of attempts) {
       try {
         const body = await fetchProvider(attempt.url(query), provider.hosts, fetcher, AbortSignal.timeout(attempts.length > 1 ? 5000 : 8000));
-        const results = attempt.parse(body);
-        if (results.length) return { key, name: provider.name, status: 'ok', count: results.length, results };
+        let results = attempt.parse(body);
+        let removed = 0;
+        if (key === 'bing' && results.length) {
+          const checked = filterSimpleSite(query, results);
+          results = checked.results; removed = checked.removed; filteredOut = Math.max(filteredOut, removed);
+        }
+        if (results.length) return { key, name: provider.name, status: 'ok', count: results.length, ...(removed ? { message: `${removed} results outside the requested site removed` } : {}), results };
+        if (filteredOut) { hadResponse = true; continue; }
         if (isChallenge(body)) { blocked = true; continue; }
         hadResponse = true;
       } catch (error) {
@@ -182,6 +207,7 @@ export async function metaSearch(query, selected = Object.keys(providers), fetch
       }
     }
     const status = blocked ? 'blocked' : hadResponse ? 'empty' : timedOut ? 'timeout' : 'error';
+    if (filteredOut) return { key, name: provider.name, status: 'empty', count: 0, message: 'Bing returned results outside the requested site; open directly', results: [] };
     const messages = { blocked: 'Blocked or verification required', empty: 'No results or unrecognized response', timeout: 'Timed out', error: 'Unavailable' };
     return { key, name: provider.name, status, count: 0, message: messages[status], ...(statusCode ? { statusCode } : {}), results: [] };
   }));
