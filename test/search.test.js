@@ -47,7 +47,7 @@ test('ranker puts matching results before unrelated results and preserves dork q
  const { rankResults } = await import('../server/search.js');
  const input = [{title:'Free games',url:'https://example.com',snippet:'Free games'}, {title:'Turnstile solver',url:'https://example.org',snippet:'Find a solution'}];
  const ranked = rankResults('free Turnstile solver', input);
- assert.equal(ranked.results[0].title, 'Turnstile solver'); assert.equal(ranked.lowRelevanceCount, 1); assert.equal(ranked.results[1].lowRelevance, true);
+ assert.equal(ranked.results[0].title, 'Turnstile solver'); assert.equal(ranked.lowRelevanceCount, 2); assert.equal(ranked.results[1].lowRelevance, true);
  for (const query of ['site:example.com turnstile solver','"turnstile solver"','turnstile OR solver','-games turnstile solver','turnstile']) assert.deepEqual(rankResults(query,input),{results:input,lowRelevanceCount:0});
 });
 test('allows only provider-host redirects', async () => {
@@ -134,4 +134,15 @@ test('quoted and excluded site operators are not reinterpreted', async () => {
  assert.equal(githubQuery('-site:github.com python'), null);
  assert.equal(githubQuery('"site:github.com" python'), null);
  assert.equal((await metaSearch('"python tools"', ['wiby'], async()=>{throw Error('must not fetch')})).engines[0].status, 'unsupported');
+});
+
+test('ordinary results missing any significant query term are flagged', async () => {
+ const {rankResults} = await import('../server/search.js');
+ const ranked = rankResults('free turnstile solver', [
+  {title:'turnstile solver',url:'https://example.com',snippet:'paid service'},
+  {title:'free turnstile solver',url:'https://example.org',snippet:''},
+ ]);
+ assert.equal(ranked.results[0].url,'https://example.org');
+ assert.equal(ranked.results[0].lowRelevance,false);
+ assert.equal(ranked.results[1].lowRelevance,true);
 });

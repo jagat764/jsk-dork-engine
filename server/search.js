@@ -132,7 +132,7 @@ async function fetchProvider(url, hosts, fetcher, signal) {
 }
 
 // Ranking uses only ordinary query words; never reinterpret dork operators or quoted phrases.
-const stopWords = new Set(['a','an','and','are','as','at','be','by','for','from','how','in','is','it','of','on','or','the','to','with','free']);
+const stopWords = new Set(['a','an','and','are','as','at','be','by','for','from','how','in','is','it','of','on','or','the','to','with']);
 export function rankResults(query, results) {
   if (/[":()]/u.test(query) || /(?:^|\s)[+-]/u.test(query) || /\b(?:OR|AND|NOT)\b/.test(query)) return { results, lowRelevanceCount: 0 };
   const words = [...new Set((query.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []).filter(word => !stopWords.has(word)))];
@@ -140,7 +140,7 @@ export function rankResults(query, results) {
   const ranked = results.map((result, index) => {
     const text = `${result.title} ${result.snippet} ${result.url}`.toLocaleLowerCase();
     const matched = words.filter(word => text.includes(word)).length;
-    return { result: { ...result, lowRelevance: matched < 2 }, matched, index };
+    return { result: { ...result, lowRelevance: matched < words.length }, matched, index };
   });
   ranked.sort((a, b) => b.matched - a.matched || a.index - b.index);
   return { results: ranked.map(item => item.result), lowRelevanceCount: ranked.filter(item => item.result.lowRelevance).length };
