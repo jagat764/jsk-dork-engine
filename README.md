@@ -22,3 +22,5 @@ Use only for lawful research on publicly available information; respect privacy,
 ## Deploying to Vercel
 
 The Vite build is served as static assets, and `api/search.js` is a Node.js serverless function using the same search handler as the local server. Import the repository as a Vite project, use `npm run build` and the `dist` output directory. Deployments from a feature branch do not change the Git production branch; merge changes into `main` for future Git-based production deployments. Provider availability and blocking can differ on Vercel from local networks.
+
+For ordinary searches with multiple significant words, the app ranks results by how many query words appear in their title, snippet, or URL. Results matching fewer than two are initially hidden and can be shown with **Show other results**. This is only a rough relevance estimate: snippets can omit important terms. Operator and quoted queries retain provider order and are not filtered. Queries are sent to providers unchanged; results may differ from a browser due to provider ranking, location, personalization, blocking, or HTML changes. DuckDuckGo Lite is tried before the HTML endpoint.
