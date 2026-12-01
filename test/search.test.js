@@ -101,3 +101,37 @@ test('later pages use provider offsets without changing query or refetching Duck
  assert.equal(bing.searchParams.get('first'),'21'); assert.equal(bing.searchParams.get('q'),'site:example.com hello'); assert.equal(mojeek.searchParams.get('s'),'21');
  assert.equal(data.page,3); assert.equal(data.results.length,2); assert.equal(data.engines[1].status,'unsupported');
 });
+
+test('Wiby parses only actual result links, not navigation', async () => {
+ const {parseWiby}=await import('../server/search.js');
+ const results=parseWiby('<blockquote><a class="tlink" href="https://example.com">Useful page</a><p class="url">https://example.com</p><p>Relevant text<br>description</p></blockquote><blockquote><a class="more" href="/?q=test&p=2">Find more...</a></blockquote>');
+ assert.equal(results.length,1); assert.equal(results[0].source,'Wiby'); assert.match(results[0].snippet,/Relevant text/);
+});
+test('independent sources provide actual extra pages and encode queries', async () => {
+ const calls=[];
+ const fetcher=async url=>{ calls.push(new URL(url)); return {ok:true,status:200,text:async()=>url.includes('api.github.com') ? JSON.stringify({items:[{full_name:'user/project',html_url:'https://github.com/user/project',description:'a project'}]}) : '<blockquote><a class="tlink" href="https://example.org/">New page</a><p class="url">https://example.org</p><p>New text</p></blockquote>'}; };
+ const result=await metaSearch('python tools',['wiby','github'],fetcher,2);
+ assert.equal(calls.find(x=>x.hostname==='wiby.me').searchParams.get('p'),'2');
+ assert.equal(calls.find(x=>x.hostname==='api.github.com').searchParams.get('page'),'2');
+ assert.equal(calls.find(x=>x.hostname==='api.github.com').searchParams.get('per_page'),'25');
+ assert.equal(calls.find(x=>x.hostname==='api.github.com').searchParams.get('q'),'python tools');
+ assert.equal(result.results.length,2); assert.equal(result.engines[0].status,'ok'); assert.equal(result.engines[1].status,'ok');
+});
+test('incompatible dorks do not silently become unrelated searches', async () => {
+ const calls=[]; const fetcher=async url=>{calls.push(url);throw new Error('unexpected');};
+ let result=await metaSearch('site:example.com filetype:pdf',['wiby','github'],fetcher);
+ assert.equal(calls.length,0); assert.deepEqual(result.engines.map(x=>x.status),['unsupported','unsupported']);
+ result=await metaSearch('site:github.com python',['github'],async url=>({ok:true,status:200,text:async()=>JSON.stringify({items:[{full_name:'user/python',html_url:'https://github.com/user/python'}]})}));
+ assert.equal(result.results.length,1);
+});
+test('GitHub reports rate limits honestly and enforces upstream page limit', async () => {
+ const limited=await metaSearch('python',['github'],async()=>({ok:false,status:403})); assert.equal(limited.engines[0].status,'blocked');
+ let calls=0; const last=await metaSearch('python',['github'],async()=>{calls++;},41); assert.equal(calls,0); assert.equal(last.engines[0].status,'empty');
+});
+
+test('quoted and excluded site operators are not reinterpreted', async () => {
+ const {githubQuery} = await import('../server/search.js');
+ assert.equal(githubQuery('-site:github.com python'), null);
+ assert.equal(githubQuery('"site:github.com" python'), null);
+ assert.equal((await metaSearch('"python tools"', ['wiby'], async()=>{throw Error('must not fetch')})).engines[0].status, 'unsupported');
+});

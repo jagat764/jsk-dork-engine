@@ -63,12 +63,42 @@ export function parseMojeek(body) {
     return { title: link.text().trim(), url: cleanUrl(link.attr('href'), 'https://www.mojeek.com'), snippet: item.find('.s, p').first().text().trim(), source: 'Mojeek' };
   }).get().filter(x => x.title && x.url);
 }
+export function parseWiby(body) {
+  const $ = cheerio.load(body);
+  return $('blockquote').map((_, el) => {
+    const item = $(el); const link = item.find('a.tlink').first();
+    const url = cleanUrl(link.attr('href'));
+    const title = link.text().trim();
+    const snippets = item.find('p').not('.url').map((_, p) => $(p).text().trim()).get().filter(text => text && text !== title);
+    return { title, url, snippet: snippets.join(' ').trim(), source: 'Wiby' };
+  }).get().filter(result => result.title && result.url);
+}
+
+// GitHub search is a repository index, not a general web or code-file search.
+export function githubQuery(query) {
+  let value = query.trim();
+  value = value.replace(/(^|\s)site:github\.com(?=\s|$)/ig, '$1').trim();
+  if (!value || /[:()]/.test(value) || /(?:^|\s)[+-]/.test(value) || /\b(?:OR|AND|NOT)\b/.test(value)) return null;
+  return value;
+}
+export function parseGithub(body) {
+  const data = JSON.parse(body);
+  if (!Array.isArray(data.items)) throw new Error('Invalid GitHub response');
+  const results = data.items.map(item => {
+    const url = cleanUrl(item.html_url);
+    if (!url || new URL(url).hostname !== 'github.com' || typeof item.full_name !== 'string') return null;
+    return { title: item.full_name, url, snippet: typeof item.description === 'string' ? item.description : '', source: 'GitHub repositories' };
+  }).filter(Boolean);
+  return { results };
+}
 const providers = {
   bing: { name: 'Bing', attempts: [{ url: q => `https://www.bing.com/search?format=rss&q=${encodeURIComponent(q)}`, parse: parseBing }], hosts: ['www.bing.com'] },
   duckduckgo: { name: 'DuckDuckGo', attempts: [
     { url: q => `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`, parse: parseDuckDuckGoLite },
     { url: q => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, parse: parseDuckDuckGo },
   ], hosts: ['lite.duckduckgo.com', 'html.duckduckgo.com', 'duckduckgo.com'] },
+  wiby: { name: 'Wiby', attempts: [{ url: q => `https://wiby.me/?q=${encodeURIComponent(q)}`, parse: parseWiby }], hosts: ['wiby.me'] },
+  github: { name: 'GitHub repositories', attempts: [], hosts: ['api.github.com'] },
   mojeek: { name: 'Mojeek', attempts: [{ url: q => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}`, parse: parseMojeek }], hosts: ['www.mojeek.com'] },
 };
 
@@ -84,7 +114,7 @@ function isChallenge(body) {
 async function fetchProvider(url, hosts, fetcher, signal) {
   for (let redirects = 0; redirects <= 2; redirects++) {
     const isBingHtml = new URL(url).hostname === 'www.bing.com' && !new URL(url).searchParams.has('format');
-    const response = await fetcher(url, { headers: { 'User-Agent': isBingHtml ? 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' : 'Mozilla/5.0 (compatible; JSKDorkEngine/1.0)', 'Accept': 'text/html, application/rss+xml, application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' }, signal, redirect: 'manual' });
+    const response = await fetcher(url, { headers: { 'User-Agent': isBingHtml ? 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' : 'Mozilla/5.0 (compatible; JSKDorkEngine/1.0)', 'Accept': new URL(url).hostname === 'api.github.com' ? 'application/vnd.github+json' : 'text/html, application/rss+xml, application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' }, signal, redirect: 'manual' });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers?.get('location');
       if (!location || redirects === 2) throw new Error('Redirect unavailable');
@@ -119,8 +149,23 @@ export async function metaSearch(query, selected = Object.keys(providers), fetch
   const names = [...new Set(selected)].filter(name => Object.hasOwn(providers, name));
   const responses = await Promise.all(names.map(async key => {
     const provider = providers[key];
+    if (key === 'github') {
+      const q = githubQuery(query);
+      if (!q) return { key, name: provider.name, status: 'unsupported', count: 0, message: 'Only keywords, phrases, and site:github.com supported', results: [] };
+      if (page > 40) return { key, name: provider.name, status: 'empty', count: 0, message: 'GitHub exposes at most 1,000 results per search', results: [] };
+      try {
+        const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=25&page=${page}`;
+        const data = parseGithub(await fetchProvider(url, provider.hosts, fetcher, AbortSignal.timeout(8000)));
+        return { key, name: provider.name, status: data.results.length ? 'ok' : 'empty', count: data.results.length, ...(data.results.length ? {} : {message: 'No repository results on this page'}), results: data.results };
+      } catch (error) {
+        const status = error.kind === 'blocked' ? 'blocked' : (error.name === 'TimeoutError' || error.name === 'AbortError') ? 'timeout' : 'error';
+        return { key, name: provider.name, status, count: 0, message: status === 'blocked' ? 'Rate limited or blocked' : status === 'timeout' ? 'Timed out' : 'Unavailable', results: [] };
+      }
+    }
+    // Wiby's query language differs from web dork syntax; do not silently drop operators.
+    if (key === 'wiby' && (/[\":()]/.test(query) || /(?:^|\s)[+-]/.test(query) || /\b(?:OR|AND|NOT)\b/.test(query))) return { key, name: provider.name, status: 'unsupported', count: 0, message: 'Advanced operators not supported', results: [] };
     if (page > 1 && key === 'duckduckgo') return { key, name: provider.name, status: 'unsupported', count: 0, message: 'Further in-app pages unavailable; open directly', results: [] };
-    const attempts = page > 1 && key === 'bing' ? [{ url: q => `https://www.bing.com/search?q=${encodeURIComponent(q)}&first=${1 + (page - 1) * 10}&FORM=PERE`, parse: parseBingHtml }] : page > 1 && key === 'mojeek' ? [{ url: q => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}&s=${1 + (page - 1) * 10}`, parse: parseMojeek }] : provider.attempts;
+    const attempts = page > 1 && key === 'bing' ? [{ url: q => `https://www.bing.com/search?q=${encodeURIComponent(q)}&first=${1 + (page - 1) * 10}&FORM=PERE`, parse: parseBingHtml }] : page > 1 && key === 'wiby' ? [{ url: q => `https://wiby.me/?q=${encodeURIComponent(q)}&p=${page}`, parse: parseWiby }] : page > 1 && key === 'mojeek' ? [{ url: q => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}&s=${1 + (page - 1) * 10}`, parse: parseMojeek }] : provider.attempts;
     let hadResponse = false; let blocked = false; let timedOut = false; let statusCode;
     for (const attempt of attempts) {
       try {
