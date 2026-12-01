@@ -83,7 +83,8 @@ function isChallenge(body) {
 // Follow only a small number of HTTPS redirects within the provider's allowlist.
 async function fetchProvider(url, hosts, fetcher, signal) {
   for (let redirects = 0; redirects <= 2; redirects++) {
-    const response = await fetcher(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; JSKDorkEngine/1.0)', 'Accept': 'text/html, application/rss+xml, application/xml;q=0.9,*/*;q=0.8' }, signal, redirect: 'manual' });
+    const isBingHtml = new URL(url).hostname === 'www.bing.com' && !new URL(url).searchParams.has('format');
+    const response = await fetcher(url, { headers: { 'User-Agent': isBingHtml ? 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' : 'Mozilla/5.0 (compatible; JSKDorkEngine/1.0)', 'Accept': 'text/html, application/rss+xml, application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' }, signal, redirect: 'manual' });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers?.get('location');
       if (!location || redirects === 2) throw new Error('Redirect unavailable');
