@@ -4,19 +4,10 @@ const cleanUrl = (value, base) => {
   try {
     if (typeof value !== 'string' || !value.trim()) return null;
     const url = new URL(value, base);
-    const target = /(^|\.)duckduckgo\.com$/i.test(url.hostname) ? url.searchParams.get('uddg') : null;
-    const final = target ? new URL(target) : url;
-    return ['http:', 'https:'].includes(final.protocol) ? final.href : null;
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
   } catch { return null; }
 };
 
-export function parseBing(body) {
-  const $ = cheerio.load(body, { xmlMode: true });
-  return $('item').map((_, el) => {
-    const item = $(el);
-    return { title: item.find('title').first().text().trim(), url: cleanUrl(item.find('link').first().text().trim()), snippet: item.find('description').first().text().trim(), source: 'Bing' };
-  }).get().filter(x => x.title && x.url);
-}
 export function parseBingHtml(body) {
   const $ = cheerio.load(body);
   return $('li.b_algo').map((_, el) => {
@@ -49,47 +40,6 @@ export function filterSimpleSite(query, results) {
   });
   return { results: filtered, removed: results.length - filtered.length };
 }
-export function parseDuckDuckGo(body) {
-  const $ = cheerio.load(body);
-  return $('.result').map((_, el) => {
-    const item = $(el); const link = item.find('.result__a').first();
-    return { title: link.text().trim(), url: cleanUrl(link.attr('href'), 'https://duckduckgo.com'), snippet: item.find('.result__snippet').first().text().trim(), source: 'DuckDuckGo' };
-  }).get().filter(x => x.title && x.url);
-}
-export function parseDuckDuckGoLite(body) {
-  const $ = cheerio.load(body);
-  return $('a.result-link').map((_, el) => {
-    const link = $(el);
-    const row = link.closest('tr');
-    // Lite displays a result link and its snippet in separate table rows.
-    const snippet = row.nextAll('tr').toArray().reduce((found, next) => {
-      if (found.done) return found;
-      const node = $(next);
-      if (node.find('a.result-link').length) return { ...found, done: true };
-      const text = node.find('.result-snippet').first().text().trim();
-      return text ? { text, done: true } : found;
-    }, { text: '', done: false }).text;
-    return { title: link.text().trim(), url: cleanUrl(link.attr('href'), 'https://duckduckgo.com'), snippet, source: 'DuckDuckGo' };
-  }).get().filter(x => x.title && x.url);
-}
-export function parseMojeek(body) {
-  const $ = cheerio.load(body);
-  return $('.results-standard li').map((_, el) => {
-    const item = $(el); const link = item.find('a.title').first();
-    return { title: link.text().trim(), url: cleanUrl(link.attr('href'), 'https://www.mojeek.com'), snippet: item.find('.s, p').first().text().trim(), source: 'Mojeek' };
-  }).get().filter(x => x.title && x.url);
-}
-export function parseWiby(body) {
-  const $ = cheerio.load(body);
-  return $('blockquote').map((_, el) => {
-    const item = $(el); const link = item.find('a.tlink').first();
-    const url = cleanUrl(link.attr('href'));
-    const title = link.text().trim();
-    const snippets = item.find('p').not('.url').map((_, p) => $(p).text().trim()).get().filter(text => text && text !== title);
-    return { title, url, snippet: snippets.join(' ').trim(), source: 'Wiby' };
-  }).get().filter(result => result.title && result.url);
-}
-
 // GitHub search is a repository index, not a general web or code-file search.
 export function githubQuery(query) {
   let value = query.trim();
@@ -109,13 +59,7 @@ export function parseGithub(body) {
 }
 const providers = {
   bing: { name: 'Bing', attempts: [], hosts: ['www.bing.com'] },
-  duckduckgo: { name: 'DuckDuckGo', attempts: [
-    { url: q => `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`, parse: parseDuckDuckGoLite },
-    { url: q => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, parse: parseDuckDuckGo },
-  ], hosts: ['lite.duckduckgo.com', 'html.duckduckgo.com', 'duckduckgo.com'] },
-  wiby: { name: 'Wiby', attempts: [{ url: q => `https://wiby.me/?q=${encodeURIComponent(q)}`, parse: parseWiby }], hosts: ['wiby.me'] },
   github: { name: 'GitHub repositories', attempts: [], hosts: ['api.github.com'] },
-  mojeek: { name: 'Mojeek', attempts: [{ url: q => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}`, parse: parseMojeek }], hosts: ['www.mojeek.com'] },
 };
 
 class ProviderError extends Error {
@@ -136,6 +80,14 @@ async function fetchProvider(url, hosts, fetcher, signal) {
       if (!location || redirects === 2) throw new Error('Redirect unavailable');
       const next = new URL(location, url);
       if (next.protocol !== 'https:' || !hosts.includes(next.hostname) || (next.port && next.port !== '443')) throw new Error('Unsafe redirect');
+      // Bing sometimes redirects /search while dropping the requested offset or
+      // changing the query. Preserve both on same-provider search redirects.
+      const current = new URL(url);
+      if (current.hostname === 'www.bing.com' && current.pathname === '/search' && next.pathname === '/search') {
+        for (const parameter of ['q', 'first']) {
+          if (current.searchParams.has(parameter)) next.searchParams.set(parameter, current.searchParams.get(parameter));
+        }
+      }
       url = next.href;
       continue;
     }
@@ -178,13 +130,10 @@ export async function metaSearch(query, selected = Object.keys(providers), fetch
         return { key, name: provider.name, status, count: 0, message: status === 'blocked' ? 'Rate limited or blocked' : status === 'timeout' ? 'Timed out' : 'Unavailable', results: [] };
       }
     }
-    // Wiby's query language differs from web dork syntax; do not silently drop operators.
-    if (key === 'wiby' && (/[\":()]/.test(query) || /(?:^|\s)[+-]/.test(query) || /\b(?:OR|AND|NOT)\b/.test(query))) return { key, name: provider.name, status: 'unsupported', count: 0, message: 'Advanced operators not supported', results: [] };
-    if (page > 1 && key === 'duckduckgo') return { key, name: provider.name, status: 'unsupported', count: 0, message: 'Further in-app pages unavailable; open directly', results: [] };
-    const attempts = key === 'bing' ? [
+    const attempts = [
       { url: q => `https://www.bing.com/search?q=${encodeURIComponent(q)}${page > 1 ? `&first=${1 + (page - 1) * 10}&FORM=PERE` : ''}`, parse: parseBingHtml },
       { url: q => `https://www.bing.com/search?q=${encodeURIComponent(q)}${page > 1 ? `&first=${1 + (page - 1) * 10}` : ''}&setlang=en`, parse: parseBingHtml },
-    ] : page > 1 && key === 'wiby' ? [{ url: q => `https://wiby.me/?q=${encodeURIComponent(q)}&p=${page}`, parse: parseWiby }] : page > 1 && key === 'mojeek' ? [{ url: q => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}&s=${1 + (page - 1) * 10}`, parse: parseMojeek }] : provider.attempts;
+    ];
     let hadResponse = false; let blocked = false; let timedOut = false; let filteredOut = 0; let statusCode;
     for (const attempt of attempts) {
       try {
