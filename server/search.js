@@ -2,9 +2,10 @@ import * as cheerio from 'cheerio';
 
 const cleanUrl = (value, base) => {
   try {
+    if (typeof value !== 'string' || !value.trim()) return null;
     const url = new URL(value, base);
     // DuckDuckGo often wraps outgoing links in a redirect.
-    const target = url.searchParams.get('uddg');
+    const target = /(^|\.)duckduckgo\.com$/i.test(url.hostname) ? url.searchParams.get('uddg') : null;
     const final = target ? new URL(target) : url;
     return ['http:', 'https:'].includes(final.protocol) ? final.href : null;
   } catch { return null; }
@@ -37,11 +38,11 @@ const providers = {
   mojeek: { name: 'Mojeek', url: q => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}`, parse: parseMojeek },
 };
 export async function metaSearch(query, selected = Object.keys(providers), fetcher = fetch) {
-  const names = [...new Set(selected)].filter(name => providers[name]);
+  const names = [...new Set(selected)].filter(name => Object.hasOwn(providers, name));
   const responses = await Promise.all(names.map(async key => {
     const provider = providers[key];
     try {
-      const response = await fetcher(provider.url(query), { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; JSKDorkEngine/1.0)', 'Accept': 'text/html, application/rss+xml, application/xml;q=0.9,*/*;q=0.8' }, signal: AbortSignal.timeout(8000), redirect: 'follow' });
+      const response = await fetcher(provider.url(query), { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; JSKDorkEngine/1.0)', 'Accept': 'text/html, application/rss+xml, application/xml;q=0.9,*/*;q=0.8' }, signal: AbortSignal.timeout(8000), redirect: 'error' });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const body = await response.text();
       const results = provider.parse(body).slice(0, 20);
